@@ -27,15 +27,17 @@ except Exception as e:
     st.error("Could not load data. Please verify the 'Publish to web' CSV link.")
     st.stop()
 
-# --- 3. Standardize Time & Calculate Hours Worked ---
+# --- 3. Standardize Time & Calculate Splitted Hours ---
 df['Punch In DT'] = pd.to_datetime(df['Punch In Time'], errors='coerce')
 df['Punch Out DT'] = pd.to_datetime(df['Punch Out Time'], errors='coerce')
+df['Punch In Time Clean'] = df['Punch In DT'].dt.time
 
-# Calculate duration in hours
+# Calculate raw duration in hours
 df['Hours Worked'] = (df['Punch Out DT'] - df['Punch In DT']).dt.total_seconds() / 3600
 
-# Keep just the time portion for lateness checks
-df['Punch In Time Clean'] = df['Punch In DT'].dt.time
+# Split the hours so Saturday half-days do not ruin the weekday averages
+df['Weekday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Punch In DT']) and x['Punch In DT'].dayofweek < 5 else None, axis=1)
+df['Saturday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Punch In DT']) and x['Punch In DT'].dayofweek == 5 else None, axis=1)
 
 # Handle missing data for filtering
 df['ZONE'] = df['ZONE'].fillna('#N/A')
@@ -69,12 +71,13 @@ if filtered_df.empty:
     st.warning("No data matches the selected filters.")
     st.stop()
 
-# --- 5. Lateness Logic (9:10 AM Standard, 10:40 AM Exceptions) ---
+# --- 5. Lateness Logic with 2nd/4th Saturday Leave Checks ---
 def check_lateness(row):
-    punch_time = row['Punch In Time Clean']
-    if pd.isnull(punch_time):
+    dt = row['Punch In DT']
+    if pd.isnull(dt):
         return False
     
+    punch_time = row['Punch In Time Clean']
     emp_name = str(row['Name']).strip().upper()
     
     exceptions = [
@@ -85,7 +88,16 @@ def check_lateness(row):
         "PRITESHBHAI SHAH"
     ]
     
-    if any(exc in emp_name for exc in exceptions):
+    is_exception = any(exc in emp_name for exc in exceptions)
+    
+    # Check for 2nd and 4th Saturday leaves for Exception Employees
+    if is_exception and dt.dayofweek == 5:
+        # Dates 8-14 are always the 2nd week, 22-28 are always the 4th week
+        is_2nd_or_4th_sat = (8 <= dt.day <= 14) or (22 <= dt.day <= 28)
+        if is_2nd_or_4th_sat:
+            return False # They are on leave, so they cannot be marked late
+    
+    if is_exception:
         return punch_time > pd.to_datetime('10:40').time()
     else:
         return punch_time > pd.to_datetime('09:10').time()
@@ -96,20 +108,26 @@ filtered_df['Is Late'] = filtered_df.apply(check_lateness, axis=1)
 filtered_df['In_Office_Bool'] = filtered_df['Punch In - In Office?'].astype(str).str.upper() == 'TRUE'
 filtered_df['Different_Location'] = ~filtered_df['In_Office_Bool']
 
-# --- 6. Create Employee Summary (Now with Avg Hours) ---
+# --- 6. Create Employee Summary ---
 employee_summary = filtered_df.groupby('Name').agg(
     Total_Days=('Name', 'count'),
     Days_Late=('Is Late', 'sum'),
     Days_Different_Location=('Different_Location', 'sum'),
-    Avg_Hours_Worked=('Hours Worked', 'mean'), # Added Average Hours
+    Avg_Weekday_Hours=('Weekday Hours', 'mean'),
+    Avg_Saturday_Hours=('Saturday Hours', 'mean'),
     Designation=('Designation', 'first'),
     Zone=('ZONE', 'first'),
     TB_Unit=('TB UNIT', 'first')
 ).reset_index()
 
-# Format Average Hours to 1 decimal place and add 'hrs' text (handle NaN if no punch out times exist)
-employee_summary['Avg_Hours_Worked'] = employee_summary['Avg_Hours_Worked'].round(1).astype(str) + ' hrs'
-employee_summary['Avg_Hours_Worked'] = employee_summary['Avg_Hours_Worked'].replace('nan hrs', 'No Data')
+# Formatting helper to attach "hrs" and clean up empty data
+def format_hrs(val):
+    if pd.isna(val):
+        return 'No Data'
+    return f"{val:.1f} hrs"
+
+employee_summary['Avg_Weekday_Hours'] = employee_summary['Avg_Weekday_Hours'].apply(format_hrs)
+employee_summary['Avg_Saturday_Hours'] = employee_summary['Avg_Saturday_Hours'].apply(format_hrs)
 
 # Sorting Logic: Push #N/A zones to bottom, then rank by highest late days
 employee_summary['is_na_zone'] = employee_summary['Zone'] == '#N/A'
@@ -135,11 +153,12 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 # --- 8. Display Employee Attendance Summary Table ---
 st.subheader("Action Required: Employee Attendance Summary")
-st.markdown("Consolidated summary per employee showing total logged days, late days, days outside office, and average daily hours.")
+st.markdown("Consolidated summary per employee. Weekdays and Saturdays are split to ensure half-day shifts do not skew the main average.")
 
-display_summary = employee_summary.copy()
-# Added "Average Hours Worked" to the column names display array
-display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Average Hours Worked', 'Designation', 'Zone', 'TB Unit']
+# Map exactly which columns to show and what to name them
+display_summary = employee_summary[['Name', 'Total_Days', 'Days_Late', 'Days_Different_Location', 'Avg_Weekday_Hours', 'Avg_Saturday_Hours', 'Designation', 'Zone', 'TB_Unit']].copy()
+display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Avg Weekday Hrs', 'Avg Saturday Hrs', 'Designation', 'Zone', 'TB Unit']
+
 st.dataframe(display_summary, use_container_width=True, hide_index=True)
 
 # --- 9. Employee Deep Dive ---
@@ -153,7 +172,7 @@ if selected_employee != "-- Select an Employee --":
     employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
     
     # Drop calculation columns to keep the deep dive clean
-    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked']
+    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked', 'Weekday Hours', 'Saturday Hours']
     employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
     
     st.write(f"**Showing {len(employee_data)} attendance logs for {selected_employee}:**")
