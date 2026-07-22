@@ -27,13 +27,22 @@ except Exception as e:
     st.error("Could not load data. Please verify the 'Publish to web' CSV link.")
     st.stop()
 
-# Standardize Time Format and handle missing #N/A values
-df['Punch In Time Clean'] = pd.to_datetime(df['Punch In Time'], errors='coerce').dt.time
+# --- 3. Standardize Time & Calculate Hours Worked ---
+df['Punch In DT'] = pd.to_datetime(df['Punch In Time'], errors='coerce')
+df['Punch Out DT'] = pd.to_datetime(df['Punch Out Time'], errors='coerce')
+
+# Calculate duration in hours
+df['Hours Worked'] = (df['Punch Out DT'] - df['Punch In DT']).dt.total_seconds() / 3600
+
+# Keep just the time portion for lateness checks
+df['Punch In Time Clean'] = df['Punch In DT'].dt.time
+
+# Handle missing data for filtering
 df['ZONE'] = df['ZONE'].fillna('#N/A')
 df['TB UNIT'] = df['TB UNIT'].fillna('#N/A')
 df['Designation'] = df['Designation'].fillna('#N/A')
 
-# --- 3. Sidebar Filters ---
+# --- 4. Sidebar Filters ---
 st.sidebar.header("Global Filters")
 st.sidebar.markdown("*Leave a box empty to select ALL*")
 
@@ -46,7 +55,7 @@ selected_tb_units = st.sidebar.multiselect("Select TB Unit", options=all_tb_unit
 all_desig = df['Designation'].unique()
 selected_desig = st.sidebar.multiselect("Select Designation", options=all_desig)
 
-# Apply Filters dynamically (If empty, it ignores the filter and shows everything)
+# Apply Filters dynamically
 filtered_df = df.copy()
 
 if selected_zones:
@@ -60,7 +69,7 @@ if filtered_df.empty:
     st.warning("No data matches the selected filters.")
     st.stop()
 
-# --- 4. Fixed Lateness Logic (9:10 AM Standard, 10:40 AM Exceptions) ---
+# --- 5. Lateness Logic (9:10 AM Standard, 10:40 AM Exceptions) ---
 def check_lateness(row):
     punch_time = row['Punch In Time Clean']
     if pd.isnull(punch_time):
@@ -87,29 +96,30 @@ filtered_df['Is Late'] = filtered_df.apply(check_lateness, axis=1)
 filtered_df['In_Office_Bool'] = filtered_df['Punch In - In Office?'].astype(str).str.upper() == 'TRUE'
 filtered_df['Different_Location'] = ~filtered_df['In_Office_Bool']
 
-# --- 5. Create Employee Summary ---
+# --- 6. Create Employee Summary (Now with Avg Hours) ---
 employee_summary = filtered_df.groupby('Name').agg(
     Total_Days=('Name', 'count'),
     Days_Late=('Is Late', 'sum'),
     Days_Different_Location=('Different_Location', 'sum'),
+    Avg_Hours_Worked=('Hours Worked', 'mean'), # Added Average Hours
     Designation=('Designation', 'first'),
     Zone=('ZONE', 'first'),
     TB_Unit=('TB UNIT', 'first')
 ).reset_index()
 
-# Create a hidden sorting flag so #N/A zones are forced to the bottom
-employee_summary['is_na_zone'] = employee_summary['Zone'] == '#N/A'
+# Format Average Hours to 1 decimal place and add 'hrs' text (handle NaN if no punch out times exist)
+employee_summary['Avg_Hours_Worked'] = employee_summary['Avg_Hours_Worked'].round(1).astype(str) + ' hrs'
+employee_summary['Avg_Hours_Worked'] = employee_summary['Avg_Hours_Worked'].replace('nan hrs', 'No Data')
 
-# Sort: First push #N/A to bottom (False before True), then Highest Late days, then Highest Outside days
+# Sorting Logic: Push #N/A zones to bottom, then rank by highest late days
+employee_summary['is_na_zone'] = employee_summary['Zone'] == '#N/A'
 employee_summary = employee_summary.sort_values(
     by=['is_na_zone', 'Days_Late', 'Days_Different_Location'], 
     ascending=[True, False, False]
 )
-
-# Clean up the hidden flag before displaying
 employee_summary = employee_summary.drop(columns=['is_na_zone'])
 
-# --- 6. Clear & Dynamic Scorecard Numbers ---
+# --- 7. Clear & Dynamic Scorecard Numbers ---
 total_unique_employees = len(employee_summary)
 employees_with_late = len(employee_summary[employee_summary['Days_Late'] > 0])
 employees_outside_office = len(employee_summary[employee_summary['Days_Different_Location'] > 0])
@@ -123,15 +133,16 @@ col4.metric(label="⏰ Total Late Days Logged", value=f"{total_late_days_count} 
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-# --- 7. Display Employee Attendance Summary Table ---
+# --- 8. Display Employee Attendance Summary Table ---
 st.subheader("Action Required: Employee Attendance Summary")
-st.markdown("Consolidated summary per employee showing total logged days, late days, and days punching in from outside office.")
+st.markdown("Consolidated summary per employee showing total logged days, late days, days outside office, and average daily hours.")
 
 display_summary = employee_summary.copy()
-display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Designation', 'Zone', 'TB Unit']
+# Added "Average Hours Worked" to the column names display array
+display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Average Hours Worked', 'Designation', 'Zone', 'TB Unit']
 st.dataframe(display_summary, use_container_width=True, hide_index=True)
 
-# --- 8. Employee Deep Dive ---
+# --- 9. Employee Deep Dive ---
 st.markdown("---")
 st.subheader("🔍 Employee Deep Dive")
 
@@ -140,7 +151,9 @@ selected_employee = st.selectbox("Select Employee for detailed daily history:", 
 
 if selected_employee != "-- Select an Employee --":
     employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
-    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean']
+    
+    # Drop calculation columns to keep the deep dive clean
+    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked']
     employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
     
     st.write(f"**Showing {len(employee_data)} attendance logs for {selected_employee}:**")
