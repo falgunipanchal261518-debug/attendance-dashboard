@@ -16,7 +16,7 @@ st.title("🏛️ Operations & Attendance Command Center")
 st.markdown("---")
 
 # --- 2. Live Data Ingestion from Google Sheets ---
-@st.cache_data(ttl=600) # Refreshes data every 10 minutes
+@st.cache_data(ttl=600)
 def load_data():
     sheet_url = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSoIgjP70FdXj6tkR7WveJlaqnxOFK5RL0ecBHWqXJRMgsb_W9dFrFEbSP09MAt7Tp1bXgg6tGZu2cB/pub?output=csv" 
     return pd.read_csv(sheet_url)
@@ -27,30 +27,34 @@ except Exception as e:
     st.error("Could not load data. Please verify the 'Publish to web' CSV link.")
     st.stop()
 
-# Standardize Time Format
+# Standardize Time Format and handle missing #N/A values
 df['Punch In Time Clean'] = pd.to_datetime(df['Punch In Time'], errors='coerce').dt.time
+df['ZONE'] = df['ZONE'].fillna('#N/A')
+df['TB UNIT'] = df['TB UNIT'].fillna('#N/A')
+df['Designation'] = df['Designation'].fillna('#N/A')
 
-# --- 3. Sidebar Filters (Clean & Fixed) ---
+# --- 3. Sidebar Filters ---
 st.sidebar.header("Global Filters")
+st.sidebar.markdown("*Leave a box empty to select ALL*")
 
-# Zone Filter
-all_zones = df['ZONE'].dropna().unique()
-selected_zones = st.sidebar.multiselect("Select Zone", options=all_zones, default=all_zones)
+all_zones = df['ZONE'].unique()
+selected_zones = st.sidebar.multiselect("Select Zone", options=all_zones)
 
-# TB Unit Filter
-all_tb_units = df['TB UNIT'].dropna().unique()
-selected_tb_units = st.sidebar.multiselect("Select TB Unit", options=all_tb_units, default=all_tb_units)
+all_tb_units = df['TB UNIT'].unique()
+selected_tb_units = st.sidebar.multiselect("Select TB Unit", options=all_tb_units)
 
-# Designation Filter
-all_desig = df['Designation'].dropna().unique()
-selected_desig = st.sidebar.multiselect("Select Designation", options=all_desig, default=all_desig)
+all_desig = df['Designation'].unique()
+selected_desig = st.sidebar.multiselect("Select Designation", options=all_desig)
 
-# Apply Filters to Dataframe
-filtered_df = df[
-    df['ZONE'].isin(selected_zones) & 
-    df['TB UNIT'].isin(selected_tb_units) &
-    df['Designation'].isin(selected_desig)
-].copy()
+# Apply Filters dynamically (If empty, it ignores the filter and shows everything)
+filtered_df = df.copy()
+
+if selected_zones:
+    filtered_df = filtered_df[filtered_df['ZONE'].isin(selected_zones)]
+if selected_tb_units:
+    filtered_df = filtered_df[filtered_df['TB UNIT'].isin(selected_tb_units)]
+if selected_desig:
+    filtered_df = filtered_df[filtered_df['Designation'].isin(selected_desig)]
 
 if filtered_df.empty:
     st.warning("No data matches the selected filters.")
@@ -64,7 +68,6 @@ def check_lateness(row):
     
     emp_name = str(row['Name']).strip().upper()
     
-    # 10:40 AM Exceptions list
     exceptions = [
         "PADMA NILESHKUMAR SOLANKI", 
         "URVASHI KISHOR PARMAR", 
@@ -76,7 +79,6 @@ def check_lateness(row):
     if any(exc in emp_name for exc in exceptions):
         return punch_time > pd.to_datetime('10:40').time()
     else:
-        # Fixed standard time: 09:10 AM
         return punch_time > pd.to_datetime('09:10').time()
 
 filtered_df['Is Late'] = filtered_df.apply(check_lateness, axis=1)
@@ -95,8 +97,17 @@ employee_summary = filtered_df.groupby('Name').agg(
     TB_Unit=('TB UNIT', 'first')
 ).reset_index()
 
-# Sort to show highest late counts first
-employee_summary = employee_summary.sort_values(by=['Days_Late', 'Days_Different_Location'], ascending=[False, False])
+# Create a hidden sorting flag so #N/A zones are forced to the bottom
+employee_summary['is_na_zone'] = employee_summary['Zone'] == '#N/A'
+
+# Sort: First push #N/A to bottom (False before True), then Highest Late days, then Highest Outside days
+employee_summary = employee_summary.sort_values(
+    by=['is_na_zone', 'Days_Late', 'Days_Different_Location'], 
+    ascending=[True, False, False]
+)
+
+# Clean up the hidden flag before displaying
+employee_summary = employee_summary.drop(columns=['is_na_zone'])
 
 # --- 6. Clear & Dynamic Scorecard Numbers ---
 total_unique_employees = len(employee_summary)
