@@ -18,7 +18,6 @@ st.markdown("---")
 # --- 2. Live Data Ingestion from Google Sheets ---
 @st.cache_data(ttl=600) # Refreshes data every 10 minutes
 def load_data():
-    # Integrated your exact published Google Sheets CSV link
     sheet_url = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSoIgjP70FdXj6tkR7WveJlaqnxOFK5RL0ecBHWqXJRMgsb_W9dFrFEbSP09MAt7Tp1bXgg6tGZu2cB/pub?output=csv" 
     return pd.read_csv(sheet_url)
 
@@ -31,59 +30,62 @@ except Exception as e:
 # Standardize Time Format
 df['Punch In Time Clean'] = pd.to_datetime(df['Punch In Time'], errors='coerce').dt.time
 
-# --- 3. Sidebar Global Filters ---
+# --- 3. Sidebar Filters (Clean & Fixed) ---
 st.sidebar.header("Global Filters")
-# Default expected time changed to 9:10 AM
-expected_time_input = st.sidebar.time_input("Set Default Expected Arrival Time", pd.to_datetime('09:10').time())
-st.sidebar.info("Exceptions: Padma Nileshkumar Solanki, Urvashi Kishor Parmar, Dr. Komal Anand, and Priteshbhai Shah are automatically calculated with a 10:30 AM expected time.")
 
-# Ensure we drop empty values before creating filter options
+# Zone Filter
 all_zones = df['ZONE'].dropna().unique()
 selected_zones = st.sidebar.multiselect("Select Zone", options=all_zones, default=all_zones)
 
+# TB Unit Filter
 all_tb_units = df['TB UNIT'].dropna().unique()
 selected_tb_units = st.sidebar.multiselect("Select TB Unit", options=all_tb_units, default=all_tb_units)
 
-# Apply Filters
-filtered_df = df[df['ZONE'].isin(selected_zones) & df['TB UNIT'].isin(selected_tb_units)].copy()
+# Designation Filter
+all_desig = df['Designation'].dropna().unique()
+selected_desig = st.sidebar.multiselect("Select Designation", options=all_desig, default=all_desig)
+
+# Apply Filters to Dataframe
+filtered_df = df[
+    df['ZONE'].isin(selected_zones) & 
+    df['TB UNIT'].isin(selected_tb_units) &
+    df['Designation'].isin(selected_desig)
+].copy()
 
 if filtered_df.empty:
     st.warning("No data matches the selected filters.")
     st.stop()
 
-# --- 4. Process Lateness and Location (With Exceptions) ---
-def check_lateness(row, default_time):
+# --- 4. Fixed Lateness Logic (9:10 AM Standard, 10:40 AM Exceptions) ---
+def check_lateness(row):
     punch_time = row['Punch In Time Clean']
     if pd.isnull(punch_time):
         return False
     
-    # Get employee name and clean it up for accurate matching
     emp_name = str(row['Name']).strip().upper()
     
-    # Exception List
+    # 10:40 AM Exceptions list
     exceptions = [
         "PADMA NILESHKUMAR SOLANKI", 
         "URVASHI KISHOR PARMAR", 
         "DR.KOMAL ANAND", 
-        "DR. KOMAL ANAND", # Added a variation with a space just in case
+        "DR. KOMAL ANAND", 
         "PRITESHBHAI SHAH"
     ]
     
-    # If the employee is in the exception list, use 10:30 AM as the cutoff
     if any(exc in emp_name for exc in exceptions):
-        return punch_time > pd.to_datetime('10:30').time()
+        return punch_time > pd.to_datetime('10:40').time()
     else:
-        # Otherwise, use the default time set in the sidebar (9:10 AM)
-        return punch_time > default_time
+        # Fixed standard time: 09:10 AM
+        return punch_time > pd.to_datetime('09:10').time()
 
-# Apply the logic row-by-row
-filtered_df['Is Late'] = filtered_df.apply(lambda row: check_lateness(row, expected_time_input), axis=1)
+filtered_df['Is Late'] = filtered_df.apply(check_lateness, axis=1)
 
-# Convert "In Office?" column to strict True/False to catch different locations (Field work)
+# Outside Office calculation
 filtered_df['In_Office_Bool'] = filtered_df['Punch In - In Office?'].astype(str).str.upper() == 'TRUE'
 filtered_df['Different_Location'] = ~filtered_df['In_Office_Bool']
 
-# --- 5. Create the Employee Summary (Grouping the data) ---
+# --- 5. Create Employee Summary ---
 employee_summary = filtered_df.groupby('Name').agg(
     Total_Days=('Name', 'count'),
     Days_Late=('Is Late', 'sum'),
@@ -93,41 +95,42 @@ employee_summary = filtered_df.groupby('Name').agg(
     TB_Unit=('TB UNIT', 'first')
 ).reset_index()
 
-# Sort to show the worst offenders at the top
+# Sort to show highest late counts first
 employee_summary = employee_summary.sort_values(by=['Days_Late', 'Days_Different_Location'], ascending=[False, False])
 
-# --- 6. Top Level Metric Scorecards ---
-col1, col2, col3 = st.columns(3)
-col1.metric(label="Total Employees Displayed", value=len(employee_summary))
-col2.metric(label="Total Late Incidents", value=int(employee_summary['Days_Late'].sum()))
-col3.metric(label="Total Outside Office Incidents", value=int(employee_summary['Days_Different_Location'].sum()))
+# --- 6. Clear & Dynamic Scorecard Numbers ---
+total_unique_employees = len(employee_summary)
+employees_with_late = len(employee_summary[employee_summary['Days_Late'] > 0])
+employees_outside_office = len(employee_summary[employee_summary['Days_Different_Location'] > 0])
+total_late_days_count = int(employee_summary['Days_Late'].sum())
+
+col1, col2, col3, col4 = st.columns(4)
+col1.metric(label="👥 Total Employees", value=total_unique_employees)
+col2.metric(label="⚠️ Employees Ever Late", value=f"{employees_with_late} staff")
+col3.metric(label="📌 Employees Outside Office", value=f"{employees_outside_office} staff")
+col4.metric(label="⏰ Total Late Days Logged", value=f"{total_late_days_count} days")
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-# --- 7. Display the Consolidated Data ---
+# --- 7. Display Employee Attendance Summary Table ---
 st.subheader("Action Required: Employee Attendance Summary")
-st.markdown("This table groups all records by employee. Use this to easily see who consistently arrives late or punches in from outside the office.")
+st.markdown("Consolidated summary per employee showing total logged days, late days, and days punching in from outside office.")
 
-# Format column names for display
-employee_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Different Location', 'Designation', 'Zone', 'TB Unit']
-st.dataframe(employee_summary, use_container_width=True, hide_index=True)
+display_summary = employee_summary.copy()
+display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Designation', 'Zone', 'TB Unit']
+st.dataframe(display_summary, use_container_width=True, hide_index=True)
 
-# --- 8. Employee Deep Dive (Full Details) ---
+# --- 8. Employee Deep Dive ---
 st.markdown("---")
 st.subheader("🔍 Employee Deep Dive")
-st.markdown("Select a specific employee below to view their complete, day-by-day attendance history, including GPS locations and exact punch-in times.")
 
-# Get a sorted list of all unique employees
 employee_list = sorted(filtered_df['Name'].dropna().unique().tolist())
-selected_employee = st.selectbox("Select Employee:", options=["-- Select an Employee --"] + employee_list)
+selected_employee = st.selectbox("Select Employee for detailed daily history:", options=["-- Select an Employee --"] + employee_list)
 
 if selected_employee != "-- Select an Employee --":
-    # Filter the raw data for just this employee
     employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
-    
-    # Clean up the output by dropping background calculation columns
     columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean']
     employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
     
-    st.write(f"**Showing {len(employee_data)} records for {selected_employee}:**")
+    st.write(f"**Showing {len(employee_data)} attendance logs for {selected_employee}:**")
     st.dataframe(employee_data, use_container_width=True, hide_index=True)
