@@ -33,7 +33,9 @@ df['Punch In Time Clean'] = pd.to_datetime(df['Punch In Time'], errors='coerce')
 
 # --- 3. Sidebar Global Filters ---
 st.sidebar.header("Global Filters")
-expected_time_input = st.sidebar.time_input("Set Expected Arrival Time", pd.to_datetime('09:30').time())
+# Default expected time changed to 9:10 AM
+expected_time_input = st.sidebar.time_input("Set Default Expected Arrival Time", pd.to_datetime('09:10').time())
+st.sidebar.info("Exceptions: Padma Nileshkumar Solanki, Urvashi Kishor Parmar, Dr. Komal Anand, and Priteshbhai Shah are automatically calculated with a 10:30 AM expected time.")
 
 # Ensure we drop empty values before creating filter options
 all_zones = df['ZONE'].dropna().unique()
@@ -43,19 +45,39 @@ all_tb_units = df['TB UNIT'].dropna().unique()
 selected_tb_units = st.sidebar.multiselect("Select TB Unit", options=all_tb_units, default=all_tb_units)
 
 # Apply Filters
-filtered_df = df[df['ZONE'].isin(selected_zones) & df['TB UNIT'].isin(selected_tb_units)]
+filtered_df = df[df['ZONE'].isin(selected_zones) & df['TB UNIT'].isin(selected_tb_units)].copy()
 
 if filtered_df.empty:
     st.warning("No data matches the selected filters.")
     st.stop()
 
-# --- 4. Process Lateness and Location ---
-def is_late(punch_time):
+# --- 4. Process Lateness and Location (With Exceptions) ---
+def check_lateness(row, default_time):
+    punch_time = row['Punch In Time Clean']
     if pd.isnull(punch_time):
         return False
-    return punch_time > expected_time_input
+    
+    # Get employee name and clean it up for accurate matching
+    emp_name = str(row['Name']).strip().upper()
+    
+    # Exception List
+    exceptions = [
+        "PADMA NILESHKUMAR SOLANKI", 
+        "URVASHI KISHOR PARMAR", 
+        "DR.KOMAL ANAND", 
+        "DR. KOMAL ANAND", # Added a variation with a space just in case
+        "PRITESHBHAI SHAH"
+    ]
+    
+    # If the employee is in the exception list, use 10:30 AM as the cutoff
+    if any(exc in emp_name for exc in exceptions):
+        return punch_time > pd.to_datetime('10:30').time()
+    else:
+        # Otherwise, use the default time set in the sidebar (9:10 AM)
+        return punch_time > default_time
 
-filtered_df['Is Late'] = filtered_df['Punch In Time Clean'].apply(is_late)
+# Apply the logic row-by-row
+filtered_df['Is Late'] = filtered_df.apply(lambda row: check_lateness(row, expected_time_input), axis=1)
 
 # Convert "In Office?" column to strict True/False to catch different locations (Field work)
 filtered_df['In_Office_Bool'] = filtered_df['Punch In - In Office?'].astype(str).str.upper() == 'TRUE'
@@ -88,5 +110,24 @@ st.markdown("This table groups all records by employee. Use this to easily see w
 
 # Format column names for display
 employee_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Different Location', 'Designation', 'Zone', 'TB Unit']
-
 st.dataframe(employee_summary, use_container_width=True, hide_index=True)
+
+# --- 8. Employee Deep Dive (Full Details) ---
+st.markdown("---")
+st.subheader("🔍 Employee Deep Dive")
+st.markdown("Select a specific employee below to view their complete, day-by-day attendance history, including GPS locations and exact punch-in times.")
+
+# Get a sorted list of all unique employees
+employee_list = sorted(filtered_df['Name'].dropna().unique().tolist())
+selected_employee = st.selectbox("Select Employee:", options=["-- Select an Employee --"] + employee_list)
+
+if selected_employee != "-- Select an Employee --":
+    # Filter the raw data for just this employee
+    employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
+    
+    # Clean up the output by dropping background calculation columns
+    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean']
+    employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
+    
+    st.write(f"**Showing {len(employee_data)} records for {selected_employee}:**")
+    st.dataframe(employee_data, use_container_width=True, hide_index=True)
