@@ -28,6 +28,9 @@ except Exception as e:
     st.stop()
 
 # --- 3. Standardize Time & Calculate Splitted Hours ---
+# Parse the actual 'Date' column to get the TRUE day of the week
+df['Real Date'] = pd.to_datetime(df['Date'], dayfirst=True, errors='coerce')
+
 df['Punch In DT'] = pd.to_datetime(df['Punch In Time'], errors='coerce')
 df['Punch Out DT'] = pd.to_datetime(df['Punch Out Time'], errors='coerce')
 df['Punch In Time Clean'] = df['Punch In DT'].dt.time
@@ -35,9 +38,9 @@ df['Punch In Time Clean'] = df['Punch In DT'].dt.time
 # Calculate raw duration in hours
 df['Hours Worked'] = (df['Punch Out DT'] - df['Punch In DT']).dt.total_seconds() / 3600
 
-# Split the hours so Saturday half-days do not ruin the weekday averages
-df['Weekday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Punch In DT']) and x['Punch In DT'].dayofweek < 5 else None, axis=1)
-df['Saturday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Punch In DT']) and x['Punch In DT'].dayofweek == 5 else None, axis=1)
+# Split the hours using the TRUE DATE's day of week (0=Mon, 4=Fri, 5=Sat)
+df['Weekday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Real Date']) and x['Real Date'].dayofweek < 5 else None, axis=1)
+df['Saturday Hours'] = df.apply(lambda x: x['Hours Worked'] if pd.notnull(x['Real Date']) and x['Real Date'].dayofweek == 5 else None, axis=1)
 
 # Handle missing data for filtering
 df['ZONE'] = df['ZONE'].fillna('#N/A')
@@ -47,6 +50,17 @@ df['Designation'] = df['Designation'].fillna('#N/A')
 # --- 4. Sidebar Filters ---
 st.sidebar.header("Global Filters")
 st.sidebar.markdown("*Leave a box empty to select ALL*")
+
+# Detect min and max dates for the calendar
+min_date = df['Real Date'].dropna().min().date()
+max_date = df['Real Date'].dropna().max().date()
+
+date_filter = st.sidebar.date_input(
+    "Select Date Range",
+    value=(min_date, max_date),
+    min_value=min_date,
+    max_value=max_date
+)
 
 all_zones = df['ZONE'].unique()
 selected_zones = st.sidebar.multiselect("Select Zone", options=all_zones)
@@ -59,6 +73,17 @@ selected_desig = st.sidebar.multiselect("Select Designation", options=all_desig)
 
 # Apply Filters dynamically
 filtered_df = df.copy()
+
+# Apply Date Filter
+if len(date_filter) == 2:
+    start_date, end_date = date_filter
+    filtered_df = filtered_df[
+        (filtered_df['Real Date'].dt.date >= start_date) & 
+        (filtered_df['Real Date'].dt.date <= end_date)
+    ]
+elif len(date_filter) == 1:
+    start_date = date_filter[0]
+    filtered_df = filtered_df[filtered_df['Real Date'].dt.date == start_date]
 
 if selected_zones:
     filtered_df = filtered_df[filtered_df['ZONE'].isin(selected_zones)]
@@ -73,11 +98,12 @@ if filtered_df.empty:
 
 # --- 5. Lateness Logic with 2nd/4th Saturday Leave Checks ---
 def check_lateness(row):
-    dt = row['Punch In DT']
-    if pd.isnull(dt):
+    dt = row['Real Date'] # We now use the true date for calendar checks
+    punch_time = row['Punch In Time Clean']
+    
+    if pd.isnull(punch_time):
         return False
     
-    punch_time = row['Punch In Time Clean']
     emp_name = str(row['Name']).strip().upper()
     
     exceptions = [
@@ -90,12 +116,11 @@ def check_lateness(row):
     
     is_exception = any(exc in emp_name for exc in exceptions)
     
-    # Check for 2nd and 4th Saturday leaves for Exception Employees
-    if is_exception and dt.dayofweek == 5:
-        # Dates 8-14 are always the 2nd week, 22-28 are always the 4th week
+    # Check for 2nd and 4th Saturday leaves using the TRUE date
+    if is_exception and pd.notnull(dt) and dt.dayofweek == 5:
         is_2nd_or_4th_sat = (8 <= dt.day <= 14) or (22 <= dt.day <= 28)
         if is_2nd_or_4th_sat:
-            return False # They are on leave, so they cannot be marked late
+            return False 
     
     if is_exception:
         return punch_time > pd.to_datetime('10:40').time()
@@ -172,7 +197,7 @@ if selected_employee != "-- Select an Employee --":
     employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
     
     # Drop calculation columns to keep the deep dive clean
-    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked', 'Weekday Hours', 'Saturday Hours']
+    columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked', 'Weekday Hours', 'Saturday Hours', 'Real Date']
     employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
     
     st.write(f"**Showing {len(employee_data)} attendance logs for {selected_employee}:**")
