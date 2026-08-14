@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime, time
+from dateutil import parser # <-- Added this for smart date parsing
 
 # --- 1. Page Configuration ---
 st.set_page_config(page_title="Operations & Attendance Command Center", layout="wide", initial_sidebar_state="expanded")
@@ -28,8 +29,21 @@ except Exception as e:
     st.stop()
 
 # --- 3. Standardize Time & Calculate Splitted Hours ---
-# Parse the actual 'Date' column to get the TRUE day of the week
-df['Real Date'] = pd.to_datetime(df['Date'], dayfirst=True, errors='coerce')
+
+# Smart Date Parser to handle mixed formats
+def smart_parse_date(date_val):
+    if pd.isna(date_val):
+        return pd.NaT
+    # Remove the word "at" from the long format to help the parser understand it
+    clean_str = str(date_val).replace(' at ', ' ')
+    try:
+        # dayfirst=True ensures "01-07-2026" is read as July 1st, not January 7th
+        return parser.parse(clean_str, dayfirst=True)
+    except:
+        return pd.NaT
+
+# Apply the smart parser to get the true date
+df['Real Date'] = df['Date'].apply(smart_parse_date)
 
 df['Punch In DT'] = pd.to_datetime(df['Punch In Time'], errors='coerce')
 df['Punch Out DT'] = pd.to_datetime(df['Punch Out Time'], errors='coerce')
@@ -98,7 +112,7 @@ if filtered_df.empty:
 
 # --- 5. Lateness Logic with 2nd/4th Saturday Leave Checks ---
 def check_lateness(row):
-    dt = row['Real Date'] # We now use the true date for calendar checks
+    dt = row['Real Date'] 
     punch_time = row['Punch In Time Clean']
     
     if pd.isnull(punch_time):
@@ -111,7 +125,9 @@ def check_lateness(row):
         "URVASHI KISHOR PARMAR", 
         "DR.KOMAL ANAND", 
         "DR. KOMAL ANAND", 
-        "PRITESHBHAI SHAH"
+        "PRITESHBHAI SHAH",
+        "TIRTH PATEL",
+        "RUDRA PATTANI"
     ]
     
     is_exception = any(exc in emp_name for exc in exceptions)
@@ -180,7 +196,6 @@ st.markdown("<br>", unsafe_allow_html=True)
 st.subheader("Action Required: Employee Attendance Summary")
 st.markdown("Consolidated summary per employee. Weekdays and Saturdays are split to ensure half-day shifts do not skew the main average.")
 
-# Map exactly which columns to show and what to name them
 display_summary = employee_summary[['Name', 'Total_Days', 'Days_Late', 'Days_Different_Location', 'Avg_Weekday_Hours', 'Avg_Saturday_Hours', 'Designation', 'Zone', 'TB_Unit']].copy()
 display_summary.columns = ['Employee Name', 'Total Days Logged', 'Days Late', 'Days at Outside Location', 'Avg Weekday Hrs', 'Avg Saturday Hrs', 'Designation', 'Zone', 'TB Unit']
 
@@ -196,7 +211,6 @@ selected_employee = st.selectbox("Select Employee for detailed daily history:", 
 if selected_employee != "-- Select an Employee --":
     employee_data = filtered_df[filtered_df['Name'] == selected_employee].copy()
     
-    # Drop calculation columns to keep the deep dive clean
     columns_to_drop = ['In_Office_Bool', 'Different_Location', 'Punch In Time Clean', 'Punch In DT', 'Punch Out DT', 'Hours Worked', 'Weekday Hours', 'Saturday Hours', 'Real Date']
     employee_data = employee_data.drop(columns=columns_to_drop, errors='ignore')
     
